@@ -217,3 +217,38 @@ def test_sticky_off_by_default_follows_the_reordered_tier(metrics: Metrics):
     c.post("/check", content=body)
     swap.active = Active(Decider(cfg.model_copy(update={"tiers": order})), {}, "v2")
     assert c.post("/check", content=body).json()["model"] == "claude-sonnet-5"
+
+
+def test_repeat_flags_an_identical_last_message_after_the_threshold(metrics: Metrics):
+    from pinball.config import Repeat
+
+    c = TestClient(create_app(Decider(load_config()), metrics, repeat=Repeat(threshold=3)))
+    reasons = [c.post("/check", content=chat("same")).json()["reason"] for _ in range(3)]
+    assert [r.endswith("repeat:3") for r in reasons] == [False, False, True]
+    assert 'pinball_signals_total{signal="repeat"} 1.0' in c.get("/metrics").text
+    other = c.post("/check", content=chat("different")).json()["reason"]
+    assert "repeat" not in other
+
+
+def test_repeat_is_off_by_default_and_counts_per_caller(metrics: Metrics):
+    from pinball.config import Repeat
+
+    off = TestClient(create_app(Decider(load_config()), metrics))
+    assert all(
+        "repeat" not in off.post("/check", content=chat("x")).json()["reason"] for _ in range(6)
+    )
+    c = TestClient(create_app(Decider(load_config()), Metrics.create(), repeat=Repeat(threshold=2)))
+    a = c.post("/check", content=chat("x"), headers={"x-agw-caller": "a"})
+    b = c.post("/check", content=chat("x"), headers={"x-agw-caller": "b"})
+    assert "repeat" not in a.json()["reason"] + b.json()["reason"]
+
+
+def test_repeat_window_expires():
+    from pinball.config import Repeat
+    from pinball.repeat import Repeats
+
+    now = [0.0]
+    r = Repeats(Repeat(threshold=2, window_seconds=10), clock=lambda: now[0])
+    assert r.hit("c", "t") == 1
+    now[0] = 11.0
+    assert r.hit("c", "t") == 1

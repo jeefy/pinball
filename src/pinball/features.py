@@ -9,6 +9,7 @@ the word "refactor" must not change the tier.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
@@ -66,6 +67,9 @@ class Features:
     # Text and ids of the first reply and the message after it ("" before the first
     # reply); with the first user message it tells conversations apart (stickiness).
     opening: str = ""
+    # Digest of the last message or item (what the client just sent); identical
+    # digests from one caller in a short span mean a loop or a retry (repeat detector).
+    tail: str = ""
 
     @property
     def est_prompt_tokens(self) -> int:
@@ -112,7 +116,14 @@ def parse(body: bytes) -> Features:
         api=_api(doc),
         effort_word=_effort_word(doc),
         opening=_opening(doc.get("messages")) or _opening(doc.get("input")),
+        tail=_tail(doc.get("messages")) or _tail(doc.get("input")),
     )
+
+
+def _tail(value: Json) -> str:
+    if not isinstance(value, list) or not value:
+        return ""
+    return hashlib.sha256(orjson.dumps(value[-1])).hexdigest()[:32]
 
 
 _ID_KEYS: Final = ("id", "call_id", "tool_use_id", "tool_call_id")
