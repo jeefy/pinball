@@ -67,6 +67,7 @@ def main() -> None:
         config.reply_signals,
         background,
         config.sticky,
+        config.repeat,
     )
     logging.getLogger("pinball").info(
         "pinball starting models=%d tiers=%s overlay=%s version=%r",

@@ -14,7 +14,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 import anyio.to_thread
@@ -28,11 +28,12 @@ from prometheus_client import (
     generate_latest,
 )
 
-from pinball.config import TIER_ORDER, Sticky, Tier
+from pinball.config import TIER_ORDER, Repeat, Sticky, Tier
 from pinball.decide import Decider, Decision
 from pinball.features import BodyError, parse
 from pinball.overlay import Active
 from pinball.reload import Reloader, ReloadMetrics
+from pinball.repeat import Repeats
 from pinball.sticky import Sessions
 
 log = logging.getLogger("pinball")
@@ -133,6 +134,7 @@ def create_app(
     reply_signals: bool = False,
     background: Sequence[Callable[[], Coroutine[Any, Any, None]]] = (),
     sticky: Sticky | None = None,
+    repeat: Repeat | None = None,
 ) -> FastAPI:
     """`source` is a fixed Decider, or a Reloader whose active state is read per request.
 
@@ -167,6 +169,7 @@ def create_app(
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
     sessions = Sessions(sticky) if sticky else None
+    repeats = Repeats(repeat) if repeat else None
 
     def decide(
         body: bytes, hint: Tier | None, floor: Tier | None, caller: str
@@ -187,6 +190,11 @@ def create_app(
         decision = decider.decide(features, hint, floor, prefer)
         if remember:
             remember.put(key, decision.tier, decision.model)
+        if repeats and repeat and features.tail:
+            n = repeats.hit(caller, features.tail)
+            if n >= repeat.threshold:
+                log.warning("repeat count=%d caller=%s", n, caller)
+                decision = replace(decision, signals=(*decision.signals, f"repeat:{n}"))
         return decision, active.version, profile
 
     @app.get("/healthz")

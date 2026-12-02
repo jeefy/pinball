@@ -121,6 +121,20 @@ and `reasoning_effort`. State is in memory, per process, outside the reloadable
 routing state: it survives overlay reloads but not a restart, and replicas do not
 share it. `x-pinball-tier` bypasses it.
 
+## Repeat detector
+
+A stuck agent loop (or a client that retries blindly) resends the same last message
+again and again. Opt in with a `repeat` block in `pinball.yaml`:
+
+```yaml
+repeat: {threshold: 5, window_seconds: 600}   # identical last messages per caller; keys: 10000
+```
+
+From the `threshold`-th identical last message of one caller inside the window, the
+decision gets a `repeat:<n>` signal (visible in `reason`, `pinball_signals_total{signal="repeat"}`
+and a warning log line) so an alert can fire. pinball only reports: routing is unchanged and
+nothing is blocked. Only a hash is kept, in memory per process; replicas do not share it.
+
 ## Learned overlay
 
 A tuning job can adjust routing without touching `pinball.yaml` (which Argo CD
