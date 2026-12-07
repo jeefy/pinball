@@ -105,6 +105,22 @@ class Sticky(BaseModel):
     ttl_seconds: int = Field(default=3600, gt=0)
 
 
+class Repeat(BaseModel):
+    """Flag a caller that keeps sending the same last message (opt-in, informational).
+
+    A stuck agent loop or a client retry resends an identical final message. After
+    `threshold` identical ones inside `window_seconds`, the decision gets a
+    `repeat` signal (metric, trace, log warning). pinball never blocks or reroutes
+    because of it. State is in memory per process; replicas do not share it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    threshold: int = Field(default=5, ge=2)
+    window_seconds: int = Field(default=600, gt=0)
+    keys: int = Field(default=10000, gt=0)  # distinct messages remembered (LRU)
+
+
 class WrappedUserMessage(BaseModel):
     """A user-role message that is mostly client scaffolding (e.g. an injected skill file).
 
@@ -129,6 +145,7 @@ class Config(BaseModel):
     scoring: Scoring = Scoring()
     wrapped_user_messages: tuple[WrappedUserMessage, ...] = ()
     sticky: Sticky | None = None
+    repeat: Repeat | None = None
     headroom: float = Field(default=0.9, gt=0, le=1)
     heavy_keywords: tuple[str, ...] = ()
     light_keywords: tuple[str, ...] = ()
