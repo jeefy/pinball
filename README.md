@@ -73,6 +73,14 @@ scored.
 `score < thresholds.standard` is light and `score >= thresholds.heavy` is
 heavy. Everything in between is standard.
 
+One rule is not a score. Reasoning tokens count against the output cap, so a
+heavy model can spend a small cap on thinking and return an empty answer. A
+request whose cap (`max_completion_tokens`, `max_output_tokens` or `max_tokens`)
+is below `scoring.heavy_min_output_tokens` (default 4,096) is therefore served
+on standard even when it scores heavy, and the decision gets an
+`output_cap:standard` signal. `0` turns the rule off. The window fit below still
+applies: a prompt that no standard model holds moves to a larger one.
+
 Clients that paste scaffolding into user messages (an agent loading a skill
 file as a user turn, say) would otherwise score as if the user wrote it.
 `wrapped_user_messages` lists such prefixes: the message still counts toward
@@ -81,7 +89,9 @@ decision gets a `wrapped` signal.
 
 Because the message part is a maximum over the whole history, a conversation
 can move up a tier but never down. That avoids thrashing the prompt cache,
-and it needs no session state, so every replica gives the same answer.
+and it needs no session state, so every replica gives the same answer. The
+output cap rule is the exception: the cap belongs to one request, so that request
+is served on standard and the conversation's next one is heavy again.
 
 Within the tier, pinball picks the first model whose prompt window fits the
 estimated prompt (chars / 3.5, plus 1,600 per image, times `headroom`) and
@@ -92,6 +102,8 @@ gateway forwards it, overrides the score. `x-pinball-min-tier: light|standard|he
 is a floor instead: the tier is raised to at least that value, and a higher score
 still wins. The decision gets a `min_tier:<tier>` signal only when the floor raised
 the tier. `x-pinball-tier` wins when both are present; invalid values are ignored.
+Both headers are the caller's explicit choice, so `heavy` in either one reaches
+heavy whatever the output cap is.
 
 All of this lives in [`pinball.yaml`](pinball.yaml): the model pool with
 prompt windows, per-tier preference order, thresholds, signal points and
@@ -119,7 +131,9 @@ tier acts as a floor (`min_tier:<tier>`), and the remembered model is kept (`sti
 while it is in the chosen tier and still fits the prompt window, images, API shape
 and `reasoning_effort`. State is in memory, per process, outside the reloadable
 routing state: it survives overlay reloads but not a restart, and replicas do not
-share it. `x-pinball-tier` bypasses it.
+share it. `x-pinball-tier` bypasses it. A remembered heavy tier does not lift the
+output cap rule: that request is served on standard, and the conversation keeps
+its remembered tier and model.
 
 ## Repeat detector
 

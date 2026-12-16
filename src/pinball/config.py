@@ -70,6 +70,8 @@ class Scoring(BaseModel):
     small_output_tokens: int = Field(default=512, ge=0)
     small_output: int = -1
     structured: int = -1
+    # Not points: an output cap below this keeps the request under heavy; 0 = off.
+    heavy_min_output_tokens: int = Field(default=4096, ge=0)
     # Whole-request size (estimated prompt tokens); unset = off.
     large_context_tokens: int | None = Field(default=None, gt=0)
     large_context: int = 1

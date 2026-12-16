@@ -7,6 +7,9 @@ cache thrash). It can step up when the user asks for something harder. The
 context-window fit and the context-size signal are monotonic for the same
 reason (estimated prompt tokens only grow). Both replicas compute
 the same answer for the same body.
+
+One request can still be served lower: an output cap too small for a heavy
+answer (scoring.heavy_min_output_tokens) keeps that request under heavy.
 """
 
 from __future__ import annotations
@@ -73,8 +76,11 @@ class Decider:
         hint: Tier | None = None,
         floor: Tier | None = None,
         prefer: str | None = None,
+        remembered: Tier | None = None,
     ) -> Decision:
-        """`prefer`: a model to keep if it is in the chosen tier and still fits (stickiness)."""
+        """`floor`: the least tier the caller accepts (header). Stickiness: `remembered`,
+        the tier the conversation was served on, is a floor too, and `prefer` is a model
+        to keep if it is in the chosen tier and still fits."""
         texts = [_unwrap(t, self._config.wrapped_user_messages) for t in features.user_texts]
         message = max(
             (self._score_message(t) for t in texts if t is not None),
@@ -88,10 +94,16 @@ class Decider:
             signals.append("wrapped")
 
         if hint is None:
-            tier = self._tier_for(score)
-            if floor is not None and TIER_ORDER.index(floor) > TIER_ORDER.index(tier):
-                tier = floor
-                signals.append(f"min_tier:{floor}")
+            scored = self._tier_for(score)
+            tier = _higher(scored, remembered)
+            if tier is Tier.HEAVY and self._output_capped(features):
+                # The score and the session's memory stop below heavy; a header still gets there.
+                tier = Tier.STANDARD
+                scored = min(scored, tier, key=TIER_ORDER.index)
+                signals.append("output_cap:standard")
+            tier = _higher(tier, floor)
+            if tier is not scored:
+                signals.append(f"min_tier:{tier}")
         else:
             tier = hint
             signals.append(f"hint:{hint}")
@@ -140,6 +152,12 @@ class Decider:
         if score >= t.standard:
             return Tier.STANDARD
         return Tier.LIGHT
+
+    def _output_capped(self, features: Features) -> bool:
+        """The request leaves less output room than a heavy answer needs: reasoning counts
+        against the cap, so a heavy model can use it up before it writes anything."""
+        cap = features.max_output_tokens
+        return cap is not None and 0 < cap < self._config.scoring.heavy_min_output_tokens
 
     def _keeps(
         self, tier: Tier, name: str, est_tokens: int, images: bool, api: str, effort: str | None
@@ -220,6 +238,10 @@ class Decider:
             score += s.short
             signals.append("short")
         return _MessageScore(score, tuple(signals))
+
+
+def _higher(tier: Tier, other: Tier | None) -> Tier:
+    return tier if other is None else max(tier, other, key=TIER_ORDER.index)
 
 
 def _listed(match: re.Match[str], words: tuple[str, ...]) -> str:

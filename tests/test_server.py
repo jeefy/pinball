@@ -61,6 +61,28 @@ def test_unknown_min_tier_is_ignored(client: TestClient):
     assert "min_tier" not in r.json()["reason"]
 
 
+DEBUG = "Find the root cause of this deadlock and refactor it\n```go\nmu.Lock()\n```"
+
+
+def test_small_output_cap_keeps_a_heavy_score_on_standard_and_is_counted(client: TestClient):
+    roomy = client.post("/check", content=chat(DEBUG, max_tokens=8000)).json()
+    assert (roomy["tier"], roomy["model"]) == ("heavy", "claude-opus-5.5")
+    r = client.post("/check", content=chat(DEBUG, max_tokens=600)).json()
+    assert (r["tier"], r["model"], r["score"]) == ("standard", "claude-sonnet-5.5", roomy["score"])
+    assert r["reason"] == roomy["reason"] + ",output_cap:standard"
+    assert 'pinball_signals_total{signal="output_cap"} 1.0' in client.get("/metrics").text
+
+
+def test_tier_headers_reach_heavy_despite_a_small_output_cap(client: TestClient):
+    body = chat(DEBUG, max_tokens=600)
+    forced = client.post("/check", content=body, headers={"x-pinball-tier": "heavy"}).json()
+    assert (forced["tier"], forced["model"]) == ("heavy", "claude-opus-5.5")
+    assert forced["reason"].endswith("hint:heavy") and "output_cap" not in forced["reason"]
+    floored = client.post("/check", content=body, headers={"x-pinball-min-tier": "heavy"}).json()
+    assert floored["tier"] == "heavy"
+    assert floored["reason"].endswith("output_cap:standard,min_tier:heavy")
+
+
 def test_unreadable_body_answers_200_with_empty_model(client: TestClient, metrics: Metrics):
     r = client.post("/check", content=b"not json")
     assert r.status_code == 200
@@ -75,6 +97,7 @@ class _Exploding(Decider):
         hint: Tier | None = None,
         floor: Tier | None = None,
         prefer: str | None = None,
+        remembered: Tier | None = None,
     ) -> Decision:
         raise RuntimeError("boom")
 
@@ -135,14 +158,17 @@ class _Swappable:
         self.active = active
 
 
-def _convo(user: str, reply: str = "On it.", ask: str = "Go on") -> bytes:
-    """A conversation past its first reply (stickiness starts there)."""
+def _convo(user: str, reply: str = "On it.", ask: str = "Go on", cap: int | None = None) -> bytes:
+    """A conversation past its first reply (stickiness starts there); `cap`: its max_tokens."""
     msgs = [
         {"role": "user", "content": user},
         {"role": "assistant", "content": reply},
         {"role": "user", "content": ask},
     ]
-    return orjson.dumps({"model": "auto", "messages": msgs, "tools": [{"type": "function"}]})
+    body: dict[str, object] = {"model": "auto", "messages": msgs, "tools": [{"type": "function"}]}
+    if cap is not None:
+        body["max_tokens"] = cap
+    return orjson.dumps(body)
 
 
 def test_sticky_session_does_not_step_down_after_a_threshold_reload(metrics: Metrics):
@@ -217,6 +243,30 @@ def test_sticky_off_by_default_follows_the_reordered_tier(metrics: Metrics):
     c.post("/check", content=body)
     swap.active = Active(Decider(cfg.model_copy(update={"tiers": order})), {}, "v2")
     assert c.post("/check", content=body).json()["model"] == "claude-sonnet-5"
+
+
+def test_sticky_heavy_session_keeps_small_cap_requests_on_standard(metrics: Metrics):
+    cfg = load_config()
+    order = {**cfg.tiers, Tier.HEAVY: ("claude-opus-5", "claude-opus-5.5")}
+    swap = _Swappable(Active(Decider(cfg), {}, ""))
+    c = TestClient(create_app(swap, metrics, sticky=Sticky(sessions=10)))  # type: ignore[arg-type]
+    ask = "Investigate the root cause of this deadlock in the scheduler"
+
+    def post(cap: int | None = None) -> dict[str, object]:
+        return c.post("/check", content=_convo(ask, cap=cap)).json()
+
+    first = post()
+    assert (first["tier"], first["model"]) == ("heavy", "claude-opus-5.5")
+    swap.active = Active(Decider(cfg.model_copy(update={"tiers": order})), {}, "v2")
+    # scored heavy, and scored standard (small_output) with heavy remembered: both stay standard
+    for cap in (600, 100):
+        r = post(cap)
+        assert (r["tier"], r["model"]) == ("standard", "claude-sonnet-5.5")
+        assert str(r["reason"]).endswith("output_cap:standard")
+    # the session's memory is untouched: heavy again, on the model it had before the reorder
+    back = post()
+    assert (back["tier"], back["model"]) == ("heavy", "claude-opus-5.5")
+    assert str(back["reason"]).endswith("sticky")
 
 
 def test_repeat_flags_an_identical_last_message_after_the_threshold(metrics: Metrics):
