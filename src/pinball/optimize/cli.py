@@ -109,6 +109,11 @@ def nightly(settings: Settings, args: argparse.Namespace, deps: Deps) -> int:
         "pairs_fitting_cap": fitting,
         "budget_usd": settings.budget_usd,
         "prices_are_estimates": True,
+        "price_provider": settings.prices.provider,
+        # ids without an entry in that provider's table: priced with the default
+        "unpriced_models": settings.prices.unpriced(
+            [*(model for _, model in plan.pairs), *plan.judges]
+        ),
     }
     if args.dry_run:
         print(json.dumps({"dry_run": True, **summary}, indent=2), file=deps.out)

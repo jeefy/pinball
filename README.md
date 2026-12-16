@@ -248,10 +248,25 @@ tier cannot spend past its share while another tier has pairs left; a
 finished tier's leftover rolls over. A pair running longer than
 `PINBALL_OPT_PAIR_DEADLINE` is recorded as gateway error `timeout` and its
 worker slot is freed. After the call the reserve is replaced by the reported usage. The run
-finishes with whatever was judged and records `budget_exhausted: true`. The
-default price table (`settings.py`) holds **estimates**, not invoices; override
-it with `PINBALL_OPT_PRICES` (YAML `{models: {name: {input, output}}, default: {...}}`,
-USD per million tokens). Unknown models are priced like the most expensive tier.
+finishes with whatever was judged and records `budget_exhausted: true`.
+
+**Prices.** A rate is looked up by provider and model, in USD per million
+tokens (`PROVIDER_PRICES` in `settings.py`). The table holds the published
+rates of [GitHub Copilot](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing)
+and the [Anthropic API](https://platform.claude.com/docs/en/about-claude/pricing),
+read 2026-12-16. They are list rates, **estimates** and not invoices.
+`PINBALL_OPT_PRICE_PROVIDER` selects the provider: `copilot` (default),
+`anthropic`, or `none` for a provider without a table here. An id the selected
+table does not list costs the default, 15 / 75, which is above every published
+rate; it never gets another provider's rate. That covers gateway aliases (the
+default judges) and models without a published rate (on that date Copilot's
+`gemini-4-argon`, `gemini-3.8-flash`, `claude-opus-5` and `claude-fable-5`). The run summary names the provider
+(`price_provider`) and the candidates and judges priced with the default
+(`unpriced_models`). `PINBALL_OPT_PRICES` lays a YAML file over the table:
+`{models: {id: {input, output, tiers: [{context_over, input, output}]}}, default: {input, output}}`.
+`tiers` is optional: a tier holds the rates of a request whose prompt is over
+`context_over` tokens (Claude Haiku 5.5 over 100K) and may not be below the
+rates of a shorter prompt.
 
 **Auto-revert** (`--check-revert`) reads request_logs (no Prometheus
 dependency): for `auto` traffic it compares the `hours` after the last
@@ -308,7 +323,8 @@ report carries the agentic share per tier, and a tier whose agentic share is
 | `PINBALL_OPT_BUDGET_USD` | `20.0` |
 | `PINBALL_OPT_TIER_WEIGHTS` | equal (e.g. `light=1,standard=1,heavy=2`) |
 | `PINBALL_OPT_PAIR_DEADLINE` | `180` s per (sample, candidate) |
-| `PINBALL_OPT_PRICES` | built-in estimates |
+| `PINBALL_OPT_PRICE_PROVIDER` | `copilot` (or `anthropic`, `none`): whose published rates price the run |
+| `PINBALL_OPT_PRICES` | unset: that provider's table only |
 | `PINBALL_OPT_JUDGES` | `judge-opus,judge-argon` |
 | `PINBALL_OPT_WORKERS` | `4` |
 | `PINBALL_OPT_MODEL_PREFIX` | empty (candidates are sent as `<prefix><pool-id>`, e.g. `opt-`; judges, reports, overlay and prices keep bare ids) |
