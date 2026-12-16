@@ -56,15 +56,20 @@ class Price(BaseModel):
 
 
 # Published rates, USD per million tokens, keyed by provider and then by that
-# provider's model id (Copilot ids use dots, Anthropic API ids dashes). A price
-# belongs to the provider that bills it: a pair without an entry is priced with
-# the default below, never with another provider's rate. These are list rates,
-# not invoices (a Copilot plan's included credits are not subtracted); they
-# bound the nightly spend and compare models by cost.
+# provider's model id (Copilot ids use dots, Anthropic API ids dashes, OpenRouter
+# ids are <vendor>/<model>). A price belongs to the provider that bills it: a
+# pair without an entry is priced with the default below, never with another
+# provider's rate. These are list rates, not invoices (a Copilot plan's included
+# credits are not subtracted); they bound the nightly spend and compare models
+# by cost.
 #
-# Sources, both read on 2026-12-16:
-#   copilot:   https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing
-#   anthropic: https://platform.claude.com/docs/en/about-claude/pricing
+# Sources, all read on 2026-12-16:
+#   copilot:    https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing
+#   anthropic:  https://platform.claude.com/docs/en/about-claude/pricing
+#   openrouter: https://openrouter.ai/api/v1/models (the public model list; its
+#               pricing fields are USD per token, multiplied by 1,000,000 here,
+#               and a pricing.overrides entry with min_prompt_tokens is a tier;
+#               only the four models below are covered)
 #
 # A model its source lists no rate for is left out. On that date this was the
 # case for Copilot's gemini-4-argon, gemini-3.8-flash, claude-opus-5 and
@@ -117,6 +122,16 @@ PROVIDER_PRICES: Final[dict[str, dict[str, Price]]] = {
         "claude-fable-5": Price(input=10.0, output=50.0),
         "claude-fable-5-1": Price(input=10.0, output=50.0),
         "claude-fable-5-2": Price(input=8.0, output=40.0),
+    },
+    "openrouter": {
+        "anthropic/claude-haiku-5.5": Price(
+            input=0.10,
+            output=0.50,
+            tiers=(PriceTier(context_over=100_000, input=0.50, output=2.50),),
+        ),
+        "anthropic/claude-sonnet-5.5": Price(input=2.0, output=10.0),
+        "anthropic/claude-opus-5.5": Price(input=4.0, output=20.0),
+        "google/gemini-4-neon": Price(input=3.0, output=15.0),
     },
 }
 # The packaged pool lists Copilot ids. PINBALL_OPT_PRICE_PROVIDER selects another
