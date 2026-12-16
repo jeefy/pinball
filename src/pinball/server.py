@@ -28,7 +28,7 @@ from prometheus_client import (
     generate_latest,
 )
 
-from pinball.config import TIER_ORDER, Repeat, Sticky, Tier
+from pinball.config import Repeat, Sticky, Tier
 from pinball.decide import Decider, Decision
 from pinball.features import BodyError, parse
 from pinball.overlay import Active
@@ -182,12 +182,10 @@ def create_app(
         known = hint is None and features.user_texts and features.opening
         remember = sessions if sessions and known else None
         key = Sessions.key(caller, features.user_texts[0], features.opening) if remember else ""
-        prefer = None
+        remembered = prefer = None
         if remember and (seen := remember.get(key)):
-            tier, prefer = seen
-            if floor is None or TIER_ORDER.index(tier) > TIER_ORDER.index(floor):
-                floor = tier
-        decision = decider.decide(features, hint, floor, prefer)
+            remembered, prefer = seen
+        decision = decider.decide(features, hint, floor, prefer, remembered)
         if remember:
             remember.put(key, decision.tier, decision.model)
         if repeats and repeat and features.tail:

@@ -174,6 +174,85 @@ def test_floored_tier_without_a_fitting_model_falls_up():
     assert {"min_tier:standard", "fit:h1"} <= set(d.signals)
 
 
+def heavy(**extra: object) -> bytes:
+    """Two heavy keywords + tools = 3: heavy by score alone."""
+    return chat("Refactor the auth module for security " + "x" * 200, tools=[{}], **extra)
+
+
+@pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens", "max_output_tokens"])
+def test_small_output_cap_keeps_a_heavy_score_on_standard_and_says_so(field: str):
+    d = decide(heavy(**{field: 600}))
+    assert (d.tier, d.model, d.score) == (Tier.STANDARD, "s1", 3)
+    assert d.signals[-1] == "output_cap:standard"
+
+
+@pytest.mark.parametrize("extra", [{}, {"max_tokens": 4096}, {"max_completion_tokens": 32000}])
+def test_roomy_or_absent_output_cap_still_reaches_heavy(extra: dict[str, int]):
+    d = decide(heavy(**extra))
+    assert (d.tier, d.model) == (Tier.HEAVY, "h1")
+    assert "output_cap:standard" not in d.signals
+
+
+def test_output_cap_only_lowers_a_request_that_would_be_heavy():
+    assert decide(heavy(max_tokens=4095)).tier is Tier.STANDARD
+    d = decide(chat("x" * 200, tools=[{"type": "function"}], max_tokens=600))
+    assert (d.tier, d.signals) == (Tier.STANDARD, ("tools",))
+    assert decide(chat("hi", max_tokens=600)).signals == ("short",)
+
+
+def test_tier_headers_still_reach_heavy_under_a_small_output_cap():
+    hinted = decide(heavy(max_tokens=600), hint=Tier.HEAVY)
+    assert (hinted.tier, hinted.model, hinted.signals[-1]) == (Tier.HEAVY, "h1", "hint:heavy")
+    assert "output_cap:standard" not in hinted.signals
+    floored = decide(heavy(max_tokens=600), floor=Tier.HEAVY)
+    assert (floored.tier, floored.model) == (Tier.HEAVY, "h1")
+    assert floored.signals[-2:] == ("output_cap:standard", "min_tier:heavy")
+    lower = decide(heavy(max_tokens=600), floor=Tier.STANDARD)
+    assert (lower.tier, lower.signals[-1]) == (Tier.STANDARD, "output_cap:standard")
+
+
+def test_remembered_tier_is_a_floor_like_the_header():
+    d = Decider(CONFIG).decide(parse(chat("hi")), prefer="h1", remembered=Tier.HEAVY)
+    assert (d.tier, d.model, d.signals) == (Tier.HEAVY, "h1", ("short", "min_tier:heavy"))
+    both = Decider(CONFIG).decide(parse(chat("hi")), floor=Tier.HEAVY, remembered=Tier.STANDARD)
+    assert (both.tier, both.signals) == (Tier.HEAVY, ("short", "min_tier:heavy"))
+
+
+def test_small_output_cap_also_bounds_a_remembered_heavy_tier():
+    def session(raw: bytes, floor: Tier | None = None):
+        return Decider(CONFIG).decide(parse(raw), None, floor, "h1", Tier.HEAVY)
+
+    # a side request (title, summary) inside a heavy conversation
+    side = session(chat("hi", max_tokens=600))
+    assert (side.tier, side.model) == (Tier.STANDARD, "s1")
+    assert side.signals == ("short", "output_cap:standard", "min_tier:standard")
+    scored = session(heavy(max_tokens=600))
+    assert (scored.tier, scored.signals[-1]) == (Tier.STANDARD, "output_cap:standard")
+    asked = session(chat("hi", max_tokens=600), floor=Tier.HEAVY)
+    assert (asked.tier, asked.model) == (Tier.HEAVY, "h1")
+    assert asked.signals[-2:] == ("output_cap:standard", "min_tier:heavy")
+
+
+def test_output_cap_cutoff_is_configurable_and_zero_turns_it_off():
+    def tier(cutoff: int, **extra: object) -> Tier:
+        scoring = CONFIG.scoring.model_copy(update={"heavy_min_output_tokens": cutoff})
+        tuned = Decider(CONFIG.model_copy(update={"scoring": scoring}))
+        return tuned.decide(parse(heavy(**extra))).tier
+
+    assert (tier(1000, max_tokens=999), tier(1000, max_tokens=1000)) == (Tier.STANDARD, Tier.HEAVY)
+    assert tier(0, max_tokens=600) is Tier.HEAVY
+    # -1 is "no limit" for some clients, not a cap (effort offsets its small_output point)
+    assert tier(4096, max_tokens=-1, reasoning_effort="high") is Tier.HEAVY
+    assert tier(0, max_tokens=-1, reasoning_effort="high") is Tier.HEAVY
+
+
+def test_output_capped_request_still_moves_up_when_no_standard_model_fits():
+    # ~2,900 estimated tokens: past both standard windows (2,000), inside h1's
+    d = decide(heavy(max_tokens=600, system="x" * 10000))
+    assert (d.tier, d.model) == (Tier.STANDARD, "h1")
+    assert d.signals[-2:] == ("output_cap:standard", "fit:h1")
+
+
 def test_shipped_config_routes_title_to_haiku_and_debugging_to_opus():
     decider = Decider(load_config())
     light = decider.decide(parse(chat("Generate a short title", max_tokens=30)))

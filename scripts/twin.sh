@@ -6,7 +6,8 @@
 #
 # Checks: `auto` on /v1/chat/completions, /v1/messages and /v1/responses
 # reaches upstream /v1/chat/completions as the model pinball picked (light,
-# heavy, x-pinball-tier hint, a ~2.4 MiB prompt that only kimi-k3 fits);
+# heavy, heavy under a small output cap, x-pinball-tier hint, a ~2.4 MiB prompt
+# that only kimi-k3 fits);
 # reasoning_effort reaches upstream normalized per model (`none` as `low`,
 # dropped for a model with `efforts: []`, never added when not sent);
 # the access log carries pinball.* attributes; the internal pinball-* models
@@ -285,6 +286,10 @@ bodies = {
     "heavy": {"model": "auto", "tools": tools,
               "messages": [{"role": "system", "content": "You are a coding agent."},
                            {"role": "user", "content": debug}]},
+    # The heavy request under a small output cap: served on standard.
+    "capped": {"model": "auto", "tools": tools, "max_tokens": 600,
+               "messages": [{"role": "system", "content": "You are a coding agent."},
+                            {"role": "user", "content": debug}]},
     "messages": {"model": "auto", "max_tokens": 8000,
                  "thinking": {"type": "enabled", "budget_tokens": 32000},
                  "messages": [{"role": "user", "content": [{"type": "text", "text": debug}]}]},
@@ -368,6 +373,10 @@ expect_effort "no effort sent, none added" -
 post heavy /v1/chat/completions
 expect "heavy agentic debugging" 200 "/v1/chat/completions claude-opus-5.5"
 
+post capped /v1/chat/completions
+expect "heavy score under a small output cap stays on standard" 200 \
+    "/v1/chat/completions claude-sonnet-5.5"
+
 post messages /v1/messages
 expect "anthropic /v1/messages translated to completions" 200 \
     "/v1/chat/completions claude-opus-5.5"
@@ -403,11 +412,11 @@ if python3 - "${WORK}/metrics.txt" <<'PY'; then
 import re, sys
 text = open(sys.argv[1]).read()
 total = sum(float(v) for v in re.findall(r"^pinball_decisions_total\{[^}]*\} (\S+)", text, re.M))
-sys.exit(0 if total == 8 and "pinball_errors_total 0.0" in text else 1)
+sys.exit(0 if total == 9 and "pinball_errors_total 0.0" in text else 1)
 PY
-    pass "metrics: 8 decisions, no errors"
+    pass "metrics: 9 decisions, no errors"
 else
-    fail "metrics: expected 8 decisions and pinball_errors_total 0"
+    fail "metrics: expected 9 decisions and pinball_errors_total 0"
 fi
 
 # Access-log lines are written after the response ends.
@@ -424,6 +433,11 @@ if grep -q 'pinball.model="claude-haiku-5.5" pinball.tier="light"' "${WORK}/agw.
     pass "access log carries pinball.model and pinball.tier"
 else
     fail "access log is missing pinball.* attributes"
+fi
+if grep -q 'pinball.tier="standard" pinball.reason=".*output_cap:standard' "${WORK}/agw.log"; then
+    pass "access log names the output cap in pinball.reason"
+else
+    fail "access log lacks output_cap:standard in pinball.reason"
 fi
 
 if grep -q "decide tier=light model=claude-haiku-5.5 .*listener=${GW_PORT} caller=twin " \
