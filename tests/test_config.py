@@ -88,3 +88,13 @@ def test_scoring_rejects_unknown_keys_and_inverted_cutoffs():
         Config.model_validate({**BASE, "scoring": {"cod": 1}})
     with pytest.raises(ValidationError, match="very_long_chars"):
         Config.model_validate({**BASE, "scoring": {"long_chars": 5000, "very_long_chars": 5000}})
+
+
+def test_heavy_min_output_tokens_is_optional_so_an_older_config_still_loads():
+    written_for_0_9_0 = {**BASE, "scoring": {"small_output_tokens": 256, "small_output": -2}}
+    for raw in (BASE, written_for_0_9_0):
+        assert Config.model_validate(raw).scoring.heavy_min_output_tokens == 4096
+    off = Config.model_validate({**BASE, "scoring": {"heavy_min_output_tokens": 0}})
+    assert off.scoring.heavy_min_output_tokens == 0
+    with pytest.raises(ValidationError, match="heavy_min_output_tokens"):
+        Config.model_validate({**BASE, "scoring": {"heavy_min_output_tokens": -1}})

@@ -41,7 +41,9 @@ class Sessions:
         with self._lock:
             old = self._seen.get(key)
             if old and TIER_ORDER.index(old[0]) > TIER_ORDER.index(tier):
-                tier = old[0]  # never remember a step down
+                # Never remember a step down (a request under a small output cap, a
+                # race): the conversation keeps its tier and the model it had there.
+                tier, model = old[0], old[1]
             self._seen[key] = (tier, model, self._clock())
             self._seen.move_to_end(key)
             while len(self._seen) > self._cfg.sessions:

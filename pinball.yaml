@@ -58,6 +58,12 @@ scoring:
   small_output_tokens: 512
   small_output: -1
   structured: -1
+  # Not points: a request whose output cap (max_completion_tokens,
+  # max_output_tokens or max_tokens) is below this is served on standard even
+  # when it scores heavy. Reasoning counts against the cap, so a heavy model
+  # can use a small one up before it answers. x-pinball-tier and
+  # x-pinball-min-tier still reach heavy. 0 = off.
+  heavy_min_output_tokens: 4096
 
 # User-role messages that are mostly client scaffolding, e.g. an agent that
 # pastes a whole skill file into a user message. A message starting with
