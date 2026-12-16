@@ -1,81 +1,176 @@
-"""Optimizer settings from the environment, and the per-model price table."""
+"""Optimizer settings from the environment, and the price table by provider and model."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Final
+from typing import Final, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CALLER: Final = "eval-replay"
 JUDGE_CALLER: Final = "eval-replay-judge"
 DEFAULT_JUDGES: Final = ("judge-opus", "judge-argon")
 
 
+class PriceTier(BaseModel):
+    """Rates of a request whose prompt is over `context_over` tokens (the whole request)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_over: int = Field(ge=0)
+    input: float = Field(ge=0)
+    output: float = Field(ge=0)
+
+
 class Price(BaseModel):
-    """USD per million tokens."""
+    """USD per million tokens, with optional higher rates for longer prompts."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     input: float = Field(ge=0)
     output: float = Field(ge=0)
+    tiers: tuple[PriceTier, ...] = ()
+
+    @model_validator(mode="after")
+    def _tiers_rise(self) -> Self:
+        # The spend cap reserves a call at its token bound: that is the worst case
+        # only while a longer prompt is never cheaper per token.
+        over, rate_in, rate_out = -1, self.input, self.output
+        for t in self.tiers:
+            if t.context_over <= over:
+                raise ValueError("tiers must be ordered by rising context_over")
+            if t.input < rate_in or t.output < rate_out:
+                raise ValueError("a tier's rates must not be below those of a shorter prompt")
+            over, rate_in, rate_out = t.context_over, t.input, t.output
+        return self
+
+    def rates(self, input_tokens: int) -> tuple[float, float]:
+        """(input, output) rates of a request with this many prompt tokens."""
+        rate = (self.input, self.output)
+        for t in self.tiers:
+            if input_tokens > t.context_over:
+                rate = (t.input, t.output)
+        return rate
 
 
-# ESTIMATES, not invoices: Copilot bills by subscription, so these are notional
-# list-price-like figures rounded UP, used only to bound the nightly spend and
-# to compare models by cost. Override with PINBALL_OPT_PRICES.
-DEFAULT_PRICES: Final[dict[str, Price]] = {
-    "claude-haiku-5.5": Price(input=1.0, output=5.0),
-    "claude-haiku-5-5": Price(input=1.0, output=5.0),
-    "claude-haiku-4.5": Price(input=1.0, output=5.0),
-    "claude-sonnet-5.5": Price(input=3.0, output=15.0),
-    "claude-sonnet-5-5": Price(input=3.0, output=15.0),
-    "claude-sonnet-5": Price(input=3.0, output=15.0),
-    "gemini-3.8-flash": Price(input=1.0, output=4.0),
-    "claude-opus-5.5": Price(input=15.0, output=75.0),
-    "claude-opus-5-5": Price(input=15.0, output=75.0),
-    "claude-opus-5": Price(input=15.0, output=75.0),
-    "claude-opus-4.8": Price(input=15.0, output=75.0),
-    "claude-fable-5.2": Price(input=15.0, output=75.0),
-    "claude-fable-5-2": Price(input=15.0, output=75.0),
-    "claude-fable-5.1": Price(input=15.0, output=75.0),
-    "claude-fable-5-1": Price(input=15.0, output=75.0),
-    "claude-fable-5": Price(input=15.0, output=75.0),
-    "gemini-4-argon": Price(input=4.0, output=20.0),
-    "gemini-4-carbon": Price(input=2.0, output=10.0),
-    "gemini-4-hydrogen": Price(input=1.5, output=7.5),
-    "gemini-4-neon": Price(input=3.0, output=15.0),
-    "kimi-k3": Price(input=1.0, output=4.0),
-    "judge-opus": Price(input=15.0, output=75.0),
-    "judge-argon": Price(input=4.0, output=20.0),
+# Published rates, USD per million tokens, keyed by provider and then by that
+# provider's model id (Copilot ids use dots, Anthropic API ids dashes). A price
+# belongs to the provider that bills it: a pair without an entry is priced with
+# the default below, never with another provider's rate. These are list rates,
+# not invoices (a Copilot plan's included credits are not subtracted); they
+# bound the nightly spend and compare models by cost.
+#
+# Sources, both read on 2026-12-16:
+#   copilot:   https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing
+#   anthropic: https://platform.claude.com/docs/en/about-claude/pricing
+#
+# A model its source lists no rate for is left out. On that date this was the
+# case for Copilot's gemini-4-argon, gemini-3.8-flash, claude-opus-5 and
+# claude-fable-5. Gateway aliases (the default judges) have no published rate
+# either: price them, and any other id, with PINBALL_OPT_PRICES.
+#
+# Convergence's internal/models/catalog.go holds the same input and output
+# rates. tests/test_optimize_prices.py pins a digest of this table and
+# convergence pins the same value: change both repos together.
+PROVIDER_PRICES: Final[dict[str, dict[str, Price]]] = {
+    "copilot": {
+        "claude-haiku-4.5": Price(input=1.0, output=5.0),
+        "claude-haiku-5.5": Price(
+            input=0.10,
+            output=0.50,
+            tiers=(PriceTier(context_over=100_000, input=0.50, output=2.50),),
+        ),
+        "claude-sonnet-4.6": Price(input=3.0, output=15.0),
+        "claude-sonnet-5": Price(input=2.0, output=10.0),
+        "claude-sonnet-5.5": Price(input=2.0, output=10.0),
+        "claude-opus-4.8": Price(input=5.0, output=25.0),
+        "claude-opus-5.5": Price(input=4.0, output=20.0),
+        "claude-fable-5.1": Price(input=10.0, output=50.0),
+        "claude-fable-5.2": Price(input=8.0, output=40.0),
+        "gemini-4-carbon": Price(input=4.0, output=20.0),
+        "gemini-4-hydrogen": Price(input=1.5, output=7.5),
+        "gemini-4-neon": Price(input=3.0, output=15.0),
+        "kimi-k3": Price(input=3.0, output=15.0),
+    },
+    "anthropic": {
+        "claude-haiku-4-5": Price(input=1.0, output=5.0),
+        "claude-haiku-4-5-20251001": Price(input=1.0, output=5.0),
+        "claude-haiku-5-5": Price(
+            input=0.10,
+            output=0.50,
+            tiers=(PriceTier(context_over=100_000, input=0.50, output=2.50),),
+        ),
+        "claude-sonnet-4-5": Price(input=3.0, output=15.0),
+        "claude-sonnet-4-5-20250929": Price(input=3.0, output=15.0),
+        "claude-sonnet-4-6": Price(input=3.0, output=15.0),
+        "claude-sonnet-5": Price(input=2.0, output=10.0),
+        "claude-sonnet-5-5": Price(input=2.0, output=10.0),
+        "claude-opus-4-5": Price(input=5.0, output=25.0),
+        "claude-opus-4-5-20251101": Price(input=5.0, output=25.0),
+        "claude-opus-4-6": Price(input=5.0, output=25.0),
+        "claude-opus-4-7": Price(input=5.0, output=25.0),
+        "claude-opus-4-8": Price(input=5.0, output=25.0),
+        "claude-opus-5": Price(input=5.0, output=25.0),
+        "claude-opus-5-5": Price(input=4.0, output=20.0),
+        "claude-fable-5": Price(input=10.0, output=50.0),
+        "claude-fable-5-1": Price(input=10.0, output=50.0),
+        "claude-fable-5-2": Price(input=8.0, output=40.0),
+    },
 }
-# Unknown models are priced like the most expensive tier, so they never look cheap.
+# The packaged pool lists Copilot ids. PINBALL_OPT_PRICE_PROVIDER selects another
+# table, or none of them for a provider without one: every id is then priced by
+# the PINBALL_OPT_PRICES file or with the default.
+DEFAULT_PRICE_PROVIDER: Final = "copilot"
+NO_PRICE_PROVIDER: Final = "none"
+DEFAULT_PRICES: Final[dict[str, Price]] = PROVIDER_PRICES[DEFAULT_PRICE_PROVIDER]
+# An id without an entry is priced above every published rate, so it never looks cheap.
 UNKNOWN_PRICE: Final = Price(input=15.0, output=75.0)
 
 
 class PriceTable(BaseModel):
+    """The prices of one provider's models; any other id costs `default`."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    provider: str = DEFAULT_PRICE_PROVIDER  # whose published rates `models` starts from
     models: dict[str, Price] = DEFAULT_PRICES
     default: Price = UNKNOWN_PRICE
 
     def cost(self, model: str, input_tokens: int, output_tokens: int) -> float:
-        p = self.models.get(model, self.default)
-        return (input_tokens * p.input + output_tokens * p.output) / 1_000_000
+        rate_in, rate_out = self.models.get(model, self.default).rates(input_tokens)
+        return (input_tokens * rate_in + output_tokens * rate_out) / 1_000_000
+
+    def unpriced(self, models: Iterable[str]) -> list[str]:
+        """The ids priced with `default` because the table has no entry for them."""
+        return sorted({m for m in models if m not in self.models})
 
 
-def load_prices(path: Path | None) -> PriceTable:
-    """Defaults, with a YAML file `{models: {name: {input, output}}, default: {...}}` on top."""
+class _PriceFile(BaseModel):
+    """PINBALL_OPT_PRICES: entries laid over the provider's table, and the default."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    models: dict[str, Price] = {}
+    default: Price = UNKNOWN_PRICE
+
+
+def load_prices(path: Path | None, provider: str = DEFAULT_PRICE_PROVIDER) -> PriceTable:
+    """The provider's published rates, with a YAML file
+    `{models: {id: {input, output, tiers}}, default: {...}}` on top."""
+    tables = {**PROVIDER_PRICES, NO_PRICE_PROVIDER: {}}
+    if provider not in tables:
+        known = ", ".join(sorted(tables))
+        raise ValueError(f"PINBALL_OPT_PRICE_PROVIDER: no price table for {provider!r} ({known})")
+    base = tables[provider]
     if path is None:
-        return PriceTable()
+        return PriceTable(provider=provider, models=base)
     with path.open(encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or {}
-    override = PriceTable.model_validate(raw)
+    override = _PriceFile.model_validate(raw)
     return PriceTable(
-        models={**DEFAULT_PRICES, **override.models},
-        default=override.default if "default" in raw else UNKNOWN_PRICE,
+        provider=provider, models={**base, **override.models}, default=override.default
     )
 
 
@@ -181,5 +276,6 @@ def settings_from_env(env: Mapping[str, str]) -> Settings:
         pairs = (w.partition("=") for w in env["PINBALL_OPT_TIER_WEIGHTS"].split(",") if w)
         data["tier_weights"] = {t.strip(): v for t, _, v in pairs}
     prices = env.get("PINBALL_OPT_PRICES")
-    data["prices"] = load_prices(Path(prices) if prices else None)
+    provider = env.get("PINBALL_OPT_PRICE_PROVIDER") or DEFAULT_PRICE_PROVIDER
+    data["prices"] = load_prices(Path(prices) if prices else None, provider)
     return Settings.model_validate(data)
