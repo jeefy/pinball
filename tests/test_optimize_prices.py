@@ -29,7 +29,7 @@ from pinball.optimize.settings import (
 # insights estimates use (TestPriceTableDigest in internal/insights/cost_test.go),
 # which keeps the two tables in sync without either test suite reaching the network.
 # When a price changes, change both tables and both digests.
-PRICE_TABLE_DIGEST = "48b6dc2d3bf757e1cfcc20e2121aab2b32bfdf30951a65a5093f58bc9c974339"
+PRICE_TABLE_DIGEST = "8144695c0bc9c4cfca48958b5218529fef1944e7da00997d6b83526f445763b7"
 M = 1_000_000
 
 
@@ -76,14 +76,21 @@ def test_default_table_is_the_copilot_one():
     assert settings_from_env({"PINBALL_OPT_PRICE_PROVIDER": ""}).prices.provider == "copilot"
 
 
-def test_provider_from_the_environment():
-    table = settings_from_env({"PINBALL_OPT_PRICE_PROVIDER": "anthropic"}).prices
-    assert table.provider == "anthropic" and table.models == PROVIDER_PRICES["anthropic"]
-    assert table.cost("claude-opus-5-5", M, M) == pytest.approx(4 + 20)
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [("anthropic", "claude-opus-5-5"), ("openrouter", "anthropic/claude-opus-5.5")],
+)
+def test_provider_from_the_environment(provider: str, model: str):
+    table = settings_from_env({"PINBALL_OPT_PRICE_PROVIDER": provider}).prices
+    assert table.provider == provider and table.models == PROVIDER_PRICES[provider]
+    assert table.cost(model, M, M) == pytest.approx(4 + 20)
 
 
 def test_unknown_provider_is_refused():
-    wanted = r"PINBALL_OPT_PRICE_PROVIDER: no price table for 'openai' \(anthropic, copilot, none\)"
+    wanted = (
+        r"PINBALL_OPT_PRICE_PROVIDER: no price table for 'openai' "
+        r"\(anthropic, copilot, none, openrouter\)"
+    )
     with pytest.raises(ValueError, match=wanted):
         settings_from_env({"PINBALL_OPT_PRICE_PROVIDER": "openai"})
 
@@ -103,16 +110,17 @@ def test_provider_none_prices_only_what_the_file_lists(tmp_path: Path):
     [
         ("copilot", "claude-opus-5.5", "claude-opus-5-5"),
         ("anthropic", "claude-opus-5-5", "claude-opus-5.5"),
+        ("openrouter", "anthropic/claude-opus-5.5", "claude-opus-5.5"),
     ],
 )
 def test_a_pair_without_an_entry_never_gets_another_providers_rate(
     provider: str, priced: str, other_spelling: str
 ):
     table = load_prices(None, provider)
-    other = next(p for p in PROVIDER_PRICES if p != provider)
     assert table.cost(priced, M, M) == pytest.approx(4 + 20)
-    # the other provider's ids are not in this table, whatever they cost there
-    for model in (other_spelling, *(m for m in PROVIDER_PRICES[other] if m not in table.models)):
+    # the other providers' ids are not in this table, whatever they cost there
+    others = {m for p, models in PROVIDER_PRICES.items() if p != provider for m in models}
+    for model in (other_spelling, *sorted(others - set(table.models))):
         assert table.cost(model, M, M) == pytest.approx(15 + 75)
     assert table.unpriced([priced, "claude-opus-9", priced, "judge-opus"]) == [
         "claude-opus-9",
@@ -130,7 +138,12 @@ def test_unknown_price_is_not_below_any_published_rate():
 
 
 @pytest.mark.parametrize(
-    ("provider", "model"), [("copilot", "claude-haiku-5.5"), ("anthropic", "claude-haiku-5-5")]
+    ("provider", "model"),
+    [
+        ("copilot", "claude-haiku-5.5"),
+        ("anthropic", "claude-haiku-5-5"),
+        ("openrouter", "anthropic/claude-haiku-5.5"),
+    ],
 )
 def test_prompt_length_tier(provider: str, model: str):
     price = PROVIDER_PRICES[provider][model]

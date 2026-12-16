@@ -252,11 +252,15 @@ finishes with whatever was judged and records `budget_exhausted: true`.
 
 **Prices.** A rate is looked up by provider and model, in USD per million
 tokens (`PROVIDER_PRICES` in `settings.py`). The table holds the published
-rates of [GitHub Copilot](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing)
-and the [Anthropic API](https://platform.claude.com/docs/en/about-claude/pricing),
-read 2026-12-16. They are list rates, **estimates** and not invoices.
+rates of [GitHub Copilot](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing),
+the [Anthropic API](https://platform.claude.com/docs/en/about-claude/pricing)
+and, for `anthropic/claude-haiku-5.5`, `anthropic/claude-sonnet-5.5`,
+`anthropic/claude-opus-5.5` and `google/gemini-4-neon` only,
+[OpenRouter](https://openrouter.ai/api/v1/models), all read 2026-12-16. They
+are list rates, **estimates** and not invoices.
 `PINBALL_OPT_PRICE_PROVIDER` selects the provider: `copilot` (default),
-`anthropic`, or `none` for a provider without a table here. An id the selected
+`anthropic`, `openrouter` (for a pool of OpenRouter ids, `<vendor>/<model>`),
+or `none` for a provider without a table here. An id the selected
 table does not list costs the default, 15 / 75, which is above every published
 rate; it never gets another provider's rate. That covers gateway aliases (the
 default judges) and models without a published rate (on that date Copilot's
@@ -323,7 +327,7 @@ report carries the agentic share per tier, and a tier whose agentic share is
 | `PINBALL_OPT_BUDGET_USD` | `20.0` |
 | `PINBALL_OPT_TIER_WEIGHTS` | equal (e.g. `light=1,standard=1,heavy=2`) |
 | `PINBALL_OPT_PAIR_DEADLINE` | `180` s per (sample, candidate) |
-| `PINBALL_OPT_PRICE_PROVIDER` | `copilot` (or `anthropic`, `none`): whose published rates price the run |
+| `PINBALL_OPT_PRICE_PROVIDER` | `copilot` (or `anthropic`, `openrouter`, `none`): whose published rates price the run |
 | `PINBALL_OPT_PRICES` | unset: that provider's table only |
 | `PINBALL_OPT_JUDGES` | `judge-opus,judge-argon` |
 | `PINBALL_OPT_WORKERS` | `4` |
